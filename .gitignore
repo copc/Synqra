@@ -1,0 +1,10 @@
+bin/
+obj/
+dist/
+release/
+*.user
+.vs/
+# rclone.exe is ~80 MB: not stored in git. Download it (see third_party/rclone/NOTICE.txt)
+# or get it from the Release zip.
+third_party/rclone/rclone.exe
+third_party/rclone/README.txt

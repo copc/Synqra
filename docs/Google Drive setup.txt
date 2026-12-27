@@ -1,0 +1,62 @@
+CONNECTING GOOGLE DRIVE TO SYNQRA WITH YOUR OWN CLIENT ID
+=============================================================
+
+Why: Google limits how many people can use rclone's shared sign-in key, so
+it often fails with "Error 403: rate_limit_exceeded". Your own client ID is
+free, takes about 10 minutes, and is used only by you.
+
+Google renames these screens from time to time. If a name below doesn't
+match exactly, look for the closest one.
+
+
+1. CREATE A PROJECT
+   - Go to https://console.cloud.google.com and sign in with the Google
+     account whose Drive you want to sync.
+   - Agree to the terms if asked.
+   - Click the project picker at the top -> New Project.
+     Name it "Synqra" -> Create, then make sure it's selected.
+
+2. TURN ON THE GOOGLE DRIVE API
+   - Menu -> APIs & Services -> Library.
+   - Search for "Google Drive API" -> open it -> Enable.
+
+3. SET UP THE CONSENT SCREEN
+   - Menu -> APIs & Services -> OAuth consent screen
+     (may be called "Google Auth Platform" -> Branding / Audience).
+   - Click Get started (or Configure consent screen).
+   - App name: Synqra.  Support email: your email.
+   - Audience: External.  Contact email: your email.  Agree -> Create.
+   - Under Audience, add your own Google address as a Test user.
+   - Optional but recommended: under Audience click "Publish app" ->
+     Confirm. While the app is in "Testing", Google makes you sign in
+     again every 7 days. Publishing removes that. You do NOT need Google's
+     verification for personal use.
+
+4. CREATE THE CLIENT ID
+   - Go to Clients (or APIs & Services -> Credentials) ->
+     Create client (or Create credentials -> OAuth client ID).
+   - Application type: Desktop app.  Name: Synqra -> Create.
+   - Copy the Client ID (ends in .apps.googleusercontent.com) and the
+     Client secret.
+
+5. ADD IT IN SYNQRA
+   - Synqra -> Tools -> Cloud accounts -> Add account.
+   - Service: Google Drive.  Account name: e.g. gdrive
+     (if an old "gdrive" that isn't signed in is listed, Remove it first).
+   - Paste the Client ID and Client secret -> Connect.
+   - A console window opens: press Enter if it asks anything.
+   - Your browser opens: sign in and allow access. Google may warn that
+     "Google hasn't verified this app". That's your own app, so click
+     Advanced -> Go to Synqra (unsafe) -> Continue.
+   - When the browser says Success, close the console and click Refresh.
+     The account should show "Ready".
+
+
+NOTES
+- School or work Google accounts (Google Workspace) may block personal
+  apps. If you see "access blocked" or "admin approval required", ask
+  your IT team, or use a personal Google account.
+- The client secret is stored in rclone's config file on this PC
+  (%APPDATA%\rclone\rclone.conf). Keep it private, like a password.
+- Any time sign-in expires, select the account in Cloud accounts and
+  click "Sign in again".

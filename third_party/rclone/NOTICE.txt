@@ -1,0 +1,11 @@
+rclone.exe in this folder is rclone v1.76.1, downloaded unmodified from
+https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-windows-amd64.zip
+SHA-256 of the zip (checked against the official SHA256SUMS):
+dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8
+
+rclone is free, open-source software released under the MIT License.
+Copyright (C) 2012 by Nick Craig-Wood and the rclone authors. https://rclone.org
+Full license: https://github.com/rclone/rclone/blob/master/COPYING
+
+To update: download a newer rclone-*-windows-amd64.zip from https://rclone.org/downloads/
+and replace rclone.exe here (or beside Synqra.exe).

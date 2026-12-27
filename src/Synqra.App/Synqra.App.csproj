@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>Synqra</AssemblyName>
+    <RootNamespace>Synqra.App</RootNamespace>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Product>Synqra</Product>
+    <Description>Synqra: free file sync and backup</Description>
+    <Company>ClickOnPC.com</Company>
+    <Authors>ClickOnPC.com</Authors>
+    <Copyright>© 2026 ClickOnPC.com</Copyright>
+    <AssemblyTitle>Synqra by ClickOnPC.com</AssemblyTitle>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Synqra.Core\Synqra.Core.csproj" />
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
+    <None Include="..\..\third_party\rclone\rclone.exe" Link="rclone.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Condition="Exists('..\..\third_party\rclone\rclone.exe')" />
+    <None Include="..\..\docs\Google Drive setup.txt" Link="Google Drive setup.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+</Project>
