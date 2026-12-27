@@ -4,6 +4,8 @@ A free, private GoodSync alternative. No subscription, no account, no telemetry.
 
 By [ClickOnPC.com](https://clickonpc.com). Full instructions are built in: **Help → User guide** (F1).
 
+![Synqra main window: a two-way job analyzed, showing copies in both directions, a deletion and a renamed file](docs/screenshots/main-light.png)
+
 ## Download
 
 Get **Synqra-1.0-win-x64.zip** from the [Releases](../../releases/latest) page, unzip it, and run `Synqra.exe`. Windows 10 or 11, 64-bit. No installer, no .NET needed. Windows may say "Windows protected your PC" because the app isn't code-signed yet: click **More info → Run anyway**.
@@ -15,6 +17,16 @@ Get **Synqra-1.0-win-x64.zip** from the [Releases](../../releases/latest) page, 
 3. Pick a mode: **Two-way sync**, **Backup** (left → right, never deletes) or **Mirror** (right becomes an exact copy).
 4. Click **Analyze** to preview every change. You can uncheck rows, or right-click a row to change its direction.
 5. Click **Sync**.
+
+## Screenshots
+
+**Dark mode.** Switch with the sun/moon button or Tools → Theme.
+
+![Synqra main window in dark mode](docs/screenshots/main-dark.png)
+
+| Job editor | Built-in user guide |
+|---|---|
+| ![Job editor with two-way, backup and mirror modes](docs/screenshots/editor-dark.png) | ![User guide window with topics on the left](docs/screenshots/guide-light.png) |
 
 ## Features compared with GoodSync
 
