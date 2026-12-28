@@ -21,6 +21,11 @@ public class FileFilter
     readonly List<Pattern> _inc, _exc;
     readonly long _min, _max;
     readonly DateTime? _olderCutoff;
+    readonly FileAttributes _skipAttrs;
+    public LinkMode Links { get; }
+
+    /// <summary>True if a file or folder with these attributes is left out (hidden / system / temporary options).</summary>
+    public bool ExcludeAttributes(FileAttributes a) => (a & _skipAttrs) != 0;
 
     public FileFilter(SyncJob job)
     {
@@ -29,6 +34,10 @@ public class FileFilter
         _min = job.MinSizeKB * 1024;
         _max = job.MaxSizeKB * 1024;
         if (job.SkipOlderThanDays > 0) _olderCutoff = DateTime.UtcNow.AddDays(-job.SkipOlderThanDays);
+        if (job.ExcludeHidden) _skipAttrs |= FileAttributes.Hidden;
+        if (job.ExcludeSystem) _skipAttrs |= FileAttributes.System;
+        if (job.ExcludeTemporary) _skipAttrs |= FileAttributes.Temporary;
+        Links = job.Links;
     }
 
     static Pattern Parse(string g)
@@ -111,6 +120,7 @@ public static class Scanner
         var stack = new Stack<(DirectoryInfo dir, string rel)>();
         stack.Push((new DirectoryInfo(root), ""));
         int count = 0;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) };
         while (stack.Count > 0)
         {
             ct.ThrowIfCancellationRequested();
@@ -127,8 +137,20 @@ public static class Scanner
             {
                 try
                 {
-                    // Junctions / symlinks are skipped to avoid loops and surprises.
-                    if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) && info is DirectoryInfo) continue;
+                    var attrs = info.Attributes;
+                    if (filter.ExcludeAttributes(attrs)) continue;
+                    if (attrs.HasFlag(FileAttributes.ReparsePoint))
+                    {
+                        // Symbolic links and junctions: skip them all, copy linked files only (the default), or follow folder links too.
+                        if (filter.Links == LinkMode.Skip) continue;
+                        if (info is DirectoryInfo link)
+                        {
+                            if (filter.Links != LinkMode.Follow) continue;
+                            string target;
+                            try { target = link.ResolveLinkTarget(true)?.FullName ?? link.FullName; } catch { continue; }
+                            if (!visited.Add(Path.TrimEndingDirectorySeparator(target))) continue; // a loop
+                        }
+                    }
                     var childRel = rel.Length == 0 ? info.Name : rel + "\\" + info.Name;
                     if (info is DirectoryInfo di)
                     {
@@ -138,8 +160,13 @@ public static class Scanner
                     }
                     else if (info is FileInfo fi)
                     {
-                        if (!filter.IncludeFile(childRel, fi.Name, fi.Length, fi.LastWriteTimeUtc)) continue;
-                        res.Entries[childRel] = new FileEntry { Rel = childRel, Size = fi.Length, Mtime = fi.LastWriteTimeUtc.Ticks };
+                        long len = fi.Length;
+                        if (attrs.HasFlag(FileAttributes.ReparsePoint))
+                        {
+                            try { if (fi.ResolveLinkTarget(true) is FileInfo t && t.Exists) len = t.Length; else continue; } catch { continue; }
+                        }
+                        if (!filter.IncludeFile(childRel, fi.Name, len, fi.LastWriteTimeUtc)) continue;
+                        res.Entries[childRel] = new FileEntry { Rel = childRel, Size = len, Mtime = fi.LastWriteTimeUtc.Ticks };
                     }
                     if (++count % 500 == 0) progress?.Invoke(count);
                 }
@@ -148,5 +175,21 @@ public static class Scanner
         }
         progress?.Invoke(count);
         return res;
+    }
+
+    /// <summary>"Exclude empty folders": drop folders that hold no files on either side.</summary>
+    public static void PruneEmptyFolders(ScanResult a, ScanResult b)
+    {
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in a.Entries.Values.Concat(b.Entries.Values))
+        {
+            if (e.IsDir) continue;
+            var r = e.Rel;
+            for (int i = r.LastIndexOf('\\'); i > 0; i = r.LastIndexOf('\\', i - 1))
+                if (!keep.Add(r[..i])) break;
+        }
+        foreach (var s in new[] { a, b })
+            foreach (var k in s.Entries.Where(x => x.Value.IsDir && !keep.Contains(x.Key)).Select(x => x.Key).ToList())
+                s.Entries.Remove(k);
     }
 }

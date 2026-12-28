@@ -128,7 +128,11 @@ static class Theme
                 if (l.Tag as string != "keepback") l.BackColor = Color.Transparent;
                 break;
             case SplitContainer sc: sc.BackColor = p.Border; sc.Panel1.BackColor = p.Surface; sc.Panel2.BackColor = p.Surface; break;
-            default: c.BackColor = p.Surface; c.ForeColor = p.Text; break;
+            case ListBox { DrawMode: not DrawMode.Normal } olb: olb.BackColor = p.Header; olb.ForeColor = p.Text; break;
+            default:
+                c.BackColor = p.Surface; c.ForeColor = p.Text;
+                if (c is ScrollableControl { AutoScroll: true }) NativeScrollbars(c);
+                break;
         }
         if (c is not ToolStrip)
             foreach (Control child in c.Controls) ApplyControl(child, p);
@@ -222,6 +226,15 @@ static class Theme
 
     // ── List headers and tabs (Windows draws these light unless we paint them) ──
 
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ListView, Func<ListViewItem, int, Image>> RowIcons = new();
+
+    /// <summary>Shows an icon at the start of list cells (return null for none) and makes rows tall enough for it.</summary>
+    public static void SetRowIcons(ListView lv, int rowHeight, Func<ListViewItem, int, Image> provider)
+    {
+        RowIcons.AddOrUpdate(lv, provider);
+        lv.SmallImageList = new ImageList { ImageSize = new Size(1, rowHeight) };
+    }
+
     static void OwnerDrawHeader(ListView lv)
     {
         if (lv.Tag as string == "themed") { lv.Invalidate(); return; }
@@ -236,16 +249,18 @@ static class Theme
             var r = Rectangle.Inflate(e.Bounds, -6, 0);
             TextRenderer.DrawText(e.Graphics, e.Header.Text, lv.Font, r, p.Muted, flags);
         };
-        lv.DrawItem += (_, e) => e.DrawDefault = !e.Item.Selected;
+        lv.DrawItem += (_, e) => e.DrawDefault = false;
         lv.DrawSubItem += (_, e) =>
         {
-            if (!e.Item.Selected) { e.DrawDefault = true; return; }
-            // Our own selection colors (Windows paints an unfocused selection light gray, which is unreadable in dark mode).
+            // Every row is painted here: our own selection colors (Windows paints an unfocused selection light gray,
+            // unreadable in dark mode), plus optional icons per cell from RowIcons.
             var p = Current;
+            bool sel = e.Item.Selected;
             var bounds = e.Bounds;
             if (e.ColumnIndex == 0 && lv.Columns.Count > 0) bounds.Width = lv.Columns[0].Width;
-            using (var b = new SolidBrush(lv.Focused ? p.Selection : (p.Dark ? Color.FromArgb(55, 65, 81) : Color.FromArgb(203, 213, 225)))) e.Graphics.FillRectangle(b, bounds);
-            var textColor = lv.Focused ? p.SelectionText : p.Text;
+            var back = sel ? (lv.Focused ? p.Selection : (p.Dark ? Color.FromArgb(55, 65, 81) : Color.FromArgb(203, 213, 225))) : lv.BackColor;
+            using (var b = new SolidBrush(back)) e.Graphics.FillRectangle(b, bounds);
+            var textColor = sel && lv.Focused ? p.SelectionText : e.Item.ForeColor;
             var r = bounds;
             if (e.ColumnIndex == 0 && lv.CheckBoxes)
             {
@@ -255,7 +270,15 @@ static class Theme
                 r.X += sz.Width + 8; r.Width -= sz.Width + 8;
             }
             else { r.X += 4; r.Width -= 4; }
+            if (RowIcons.TryGetValue(lv, out var provider) && provider(e.Item, e.ColumnIndex) is Image img)
+            {
+                int s = Math.Min(img.Height, r.Height - 2);
+                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                e.Graphics.DrawImage(img, new Rectangle(r.X, r.Y + (r.Height - s) / 2, s, s));
+                r.X += s + 6; r.Width -= s + 6;
+            }
             var align = lv.Columns[e.ColumnIndex].TextAlign == HorizontalAlignment.Right ? TextFormatFlags.Right : TextFormatFlags.Left;
+            if (align == TextFormatFlags.Right) r.Width -= 4;
             TextRenderer.DrawText(e.Graphics, e.SubItem.Text, lv.Font, r, textColor, align | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
         lv.SelectedIndexChanged += (_, _) => lv.Invalidate();

@@ -16,6 +16,9 @@ public enum SyncMode
 /// <summary>What to do when a file changed on both sides since the last sync.</summary>
 public enum ConflictPolicy { NewerWins, KeepBoth, LeftWins, RightWins, Skip }
 
+/// <summary>What to do with symbolic links and junctions on local folders.</summary>
+public enum LinkMode { Skip, FilesOnly, Follow }
+
 public class SyncJob
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -45,10 +48,65 @@ public class SyncJob
     public int Threads { get; set; } = 4;
     public int BandwidthKBps { get; set; }
 
+    // General
+    /// <summary>Create the left or right folder if it doesn't exist (as long as its drive is there).</summary>
+    public bool CreateMissingFolders { get; set; }
+    /// <summary>Backup only: delete each file from the left after it is copied (kept in history / Recycle Bin as usual).</summary>
+    public bool MoveMode { get; set; }
+
+    // Filters by attribute (local folders)
+    public bool ExcludeHidden { get; set; }
+    public bool ExcludeSystem { get; set; }
+    public bool ExcludeTemporary { get; set; } = true;
+    public bool ExcludeEmptyFolders { get; set; }
+
+    // Analyze
+    public LinkMode Links { get; set; } = LinkMode.FilesOnly;
+    /// <summary>Before copying, make sure the destination drive has room.</summary>
+    public bool CheckFreeSpace { get; set; } = true;
+
+    // Sync
+    public bool CopyCreationTime { get; set; } = true;
+    public bool CopyAttributes { get; set; } = true;
+    /// <summary>Skip a file if it changed again between Analyze and Sync.</summary>
+    public bool SkipChangedSinceAnalyze { get; set; }
+    /// <summary>Seconds to wait between Analyze and Sync (lets files that are being saved settle).</summary>
+    public int WaitBeforeSyncSec { get; set; }
+    /// <summary>Copy to a temporary file and rename it into place, so a cut-off copy never leaves a broken file.</summary>
+    public bool SafeCopy { get; set; } = true;
+
+    // Versions
+    /// <summary>Send deleted and replaced files on local folders to the Windows Recycle Bin instead of .synqra\history.</summary>
+    public bool UseRecycleBin { get; set; }
+
+    // Limits
+    /// <summary>Keep retrying a copy that failed because the connection dropped, for up to this many seconds.</summary>
+    public int RetrySeconds { get; set; } = 60;
+    /// <summary>Wait up to this many minutes for a file that another program has locked.</summary>
+    public int WaitForLocksMinutes { get; set; }
+
     // Automation
-    public int IntervalMinutes { get; set; }
-    public bool RealTime { get; set; }
-    public bool OnDriveConnect { get; set; }
+    public AutoOptions Auto { get; set; } = new();
+
+    // Older job files stored three simple automation settings; read them into Auto. They are never written back.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int IntervalMinutes
+    {
+        get => 0;
+        set { if (value > 0) { Auto.Periodic = true; Auto.PeriodHours = value / 60; Auto.PeriodMinutes = value % 60; } }
+    }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RealTime
+    {
+        get => false;
+        set { if (value) { Auto.OnFileChange = true; Auto.FileChangeDelaySec = 5; } }
+    }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OnDriveConnect
+    {
+        get => false;
+        set { if (value) Auto.OnFolderConnect = true; }
+    }
 
     // Status
     public DateTime? LastRun { get; set; }
@@ -71,6 +129,10 @@ public class AppSettings
     public bool NotifyOnAutoSync { get; set; } = true;
     /// <summary>"System" (match Windows), "Light" or "Dark".</summary>
     public string Theme { get; set; } = "System";
+    /// <summary>Automatic runs on/off for all jobs (toolbar AutoRun button, F4).</summary>
+    public bool AutoRunEnabled { get; set; } = true;
+    /// <summary>How many automatic jobs may run at the same time.</summary>
+    public int MaxParallelAutoJobs { get; set; } = 1;
 }
 
 public class FileEntry

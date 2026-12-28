@@ -217,6 +217,80 @@ Test("deletion not propagated when option off", (L, R, job) =>
     Assert(Ex(L, "a.txt") && Ex(R, "a.txt"), "file should be restored to right");
 });
 
+Test("move mode empties the left after copying", (L, R, job) =>
+{
+    job.MoveMode = true;
+    W(L, "a.txt", "A"); W(L, @"sub\b.txt", "B");
+    Sync(job);
+    Assert(Rd(R, "a.txt") == "A" && Rd(R, @"sub\b.txt") == "B", "files not copied");
+    Assert(!Ex(L, "a.txt") && !Ex(L, @"sub\b.txt"), "files still on the left");
+    var (a2, _) = Sync(job);
+    Assert(a2.Actions.Count(x => x.IsCopy || x.IsDelete) == 0, "second run should not touch the right");
+    Assert(Ex(R, "a.txt"), "backup lost a moved file");
+}, SyncMode.Backup);
+
+Test("create missing folders when asked", (L, R, job) =>
+{
+    var missing = Path.Combine(Path.GetDirectoryName(L), "NewLeft");
+    job.LeftPath = missing; job.CreateMissingFolders = true;
+    Sync(job);
+    Assert(Directory.Exists(missing), "left folder not created");
+});
+
+Test("copy option: skip creation time, safe copy off", (L, R, job) =>
+{
+    job.CopyCreationTime = false; job.SafeCopy = false;
+    W(L, "a.txt", "A"); File.SetCreationTimeUtc(Path.Combine(L, "a.txt"), t0);
+    W(R, "a.txt", "old", t0);
+    Sync(job);
+    Assert(Rd(R, "a.txt") == "A", "not copied");
+    if (!cloudMode) Assert(File.GetCreationTimeUtc(Path.Combine(R, "a.txt")) != t0, "creation time was copied");
+}, SyncMode.Backup);
+
+Test("free-space check refuses an impossible copy", (L, R, job) =>
+{
+    if (cloudMode) return;
+    W(L, "a.txt", "A");
+    var eng = new SyncEngine();
+    var a = eng.Analyze(job, CancellationToken.None);
+    a.Actions.Single().Size = long.MaxValue / 4;
+    try { eng.Execute(job, a, CancellationToken.None); throw new Exception("should have refused"); }
+    catch (IOException ex) { Assert(ex.Message.StartsWith("Not enough space"), ex.Message); }
+    Assert(!Ex(R, "a.txt"), "copied anyway");
+}, SyncMode.Backup);
+
+if (!cloudMode)
+{
+    Test("exclude hidden, system and empty folders", (L, R, job) =>
+    {
+        job.ExcludeHidden = true; job.ExcludeSystem = true; job.ExcludeEmptyFolders = true;
+        W(L, "keep.txt", "K"); W(L, "hid.txt", "H"); W(L, "sys.txt", "S");
+        File.SetAttributes(Path.Combine(L, "hid.txt"), FileAttributes.Hidden);
+        File.SetAttributes(Path.Combine(L, "sys.txt"), FileAttributes.System);
+        Directory.CreateDirectory(Path.Combine(L, @"empty\deeper"));
+        W(L, @"full\f.txt", "F");
+        Sync(job);
+        Assert(Ex(R, "keep.txt") && Ex(R, @"full\f.txt"), "normal files missing");
+        Assert(!Ex(R, "hid.txt") && !Ex(R, "sys.txt"), "hidden/system file copied");
+        Assert(!Directory.Exists(Path.Combine(R, "empty")), "empty folder copied");
+    }, SyncMode.Mirror);
+
+    Test("links: skip vs follow a junction", (L, R, job) =>
+    {
+        var target = Path.Combine(Path.GetDirectoryName(L), "Target");
+        W(target, "t.txt", "T");
+        var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{Path.Combine(L, "J")}\" \"{target}\"") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true });
+        mk.WaitForExit();
+        W(L, "a.txt", "A");
+        job.Links = LinkMode.FilesOnly;
+        Sync(job);
+        Assert(!Ex(R, @"J\t.txt"), "junction followed by default");
+        job.Links = LinkMode.Follow;
+        Sync(job);
+        Assert(Rd(R, @"J\t.txt") == "T", "junction not followed");
+    }, SyncMode.Backup);
+}
+
 }
 Suite();
 if (Rclone.IsAvailable) { cloudMode = true; Suite(); Rclone.Shutdown(); } else Console.WriteLine("rclone not found: cloud tests skipped");

@@ -36,12 +36,20 @@ public class SyncEngine
         var right = Backends.FromJobPath(job.RightPath) ?? throw new InvalidOperationException($"Right folder is not available: {job.RightPath}");
 
         Write($"── Analyze '{job.Name}' ({job.ModeDescription}): {left.Root}  ⇄  {right.Root}");
-        if (!left.Exists()) throw new DirectoryNotFoundException($"Left folder not found: {left.Root}");
+        if (!left.Exists())
+        {
+            if (job.CreateMissingFolders && (!left.IsLocal || Directory.Exists(Path.GetPathRoot(left.Root))))
+            {
+                left.CreateRoot();
+                Write($"  Created left folder {left.Root}");
+            }
+            else throw new DirectoryNotFoundException($"Left folder not found: {left.Root}");
+        }
         if (!right.Exists())
         {
             // A backup target that doesn't exist yet is fine; a missing two-way side is not (it may be an unplugged drive).
             bool parentOk = !right.IsLocal || Directory.Exists(Path.GetPathRoot(right.Root));
-            if (job.Mode != SyncMode.TwoWay && parentOk)
+            if ((job.Mode != SyncMode.TwoWay || job.CreateMissingFolders) && parentOk)
             {
                 right.CreateRoot();
                 Write($"  Created destination folder {right.Root}");
@@ -58,6 +66,7 @@ public class SyncEngine
         Report("Scanning right", 0, 0, 0, 0, right.Root);
         var R = right.Scan(filter, ct, n => Report("Scanning right", 0, 0, n, 0, right.Root));
         foreach (var e in L.Errors.Concat(R.Errors)) Write("  ! " + e);
+        if (job.ExcludeEmptyFolders) Scanner.PruneEmptyFolders(L, R);
 
         var state = Storage.LoadState(job.Id);
         if (state == null || !SamePath(state.LeftRoot, left.Root) || !SamePath(state.RightRoot, right.Root))
@@ -109,12 +118,31 @@ public class SyncEngine
         if (cloud) Rclone.SetBandwidth(job.BandwidthKBps);
         Write($"── Sync '{job.Name}': {todo.Count:N0} operations, {Util.FormatBytes(_bytesTotal)} to transfer");
 
-        void Run(SyncAction act, Action op)
+        if (job.CheckFreeSpace)
+        {
+            void Room(IBackend fs, ActionKind kind, string side)
+            {
+                if (!fs.IsLocal) return;
+                long need = todo.Where(x => x.Kind == kind || x.Kind == ActionKind.KeepBoth).Sum(x => x.Size);
+                if (need <= 0) return;
+                try
+                {
+                    var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(fs.Root)));
+                    if (drive.IsReady && drive.AvailableFreeSpace < need + (8L << 20))
+                        throw new IOException($"Not enough space on the {side} drive: {Util.FormatBytes(need)} to copy, {Util.FormatBytes(drive.AvailableFreeSpace)} free. Nothing was copied.");
+                }
+                catch (ArgumentException) { } // network paths: let the copy find out
+            }
+            Room(RF, ActionKind.CopyLtoR, "right");
+            Room(LF, ActionKind.CopyRtoL, "left");
+        }
+
+        void Run(SyncAction act, Action op, bool retry = false)
         {
             if (ct.IsCancellationRequested) return;
             try
             {
-                op();
+                if (retry) WithRetry(op, ct); else op();
                 act.Done = true;
                 lock (result)
                 {
@@ -170,8 +198,21 @@ public class SyncEngine
         {
             Parallel.ForEach(copies, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct }, act =>
             {
-                if (act.Kind == ActionKind.CopyLtoR) Run(act, () => Transfer(LF, RF, act.Path, a.Right.Entries.ContainsKey(act.Path), ct));
-                else Run(act, () => Transfer(RF, LF, act.Path, a.Left.Entries.ContainsKey(act.Path), ct));
+                bool ltr = act.Kind == ActionKind.CopyLtoR;
+                var (src, dst) = ltr ? (LF, RF) : (RF, LF);
+                var scanned = (ltr ? a.Left : a.Right).Entries.GetValueOrDefault(act.Path);
+                Run(act, () =>
+                {
+                    if (job.SkipChangedSinceAnalyze && src.IsLocal && scanned != null)
+                    {
+                        var fi = new FileInfo(Path.Combine(src.Root, act.Path));
+                        if (!fi.Exists || fi.LastWriteTimeUtc.Ticks != scanned.Mtime || (fi.Length != scanned.Size && !fi.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+                            throw new IOException("Skipped: the file changed again after Analyze. It will sync next time.");
+                    }
+                    Transfer(src, dst, act.Path, (ltr ? a.Right : a.Left).Entries.ContainsKey(act.Path), ct);
+                    // Move mode (backup only): the copy is safe on the right, so take it off the left.
+                    if (ltr && job.MoveMode && job.Mode == SyncMode.Backup) Remove(LF, act.Path);
+                }, retry: true);
             });
         }
         catch (OperationCanceledException) { }
@@ -214,6 +255,7 @@ public class SyncEngine
         var filter = new FileFilter(job);
         var L = a.LeftFs.Scan(filter, CancellationToken.None, null);
         var R = a.RightFs.Scan(filter, CancellationToken.None, null);
+        if (job.ExcludeEmptyFolders) Scanner.PruneEmptyFolders(L, R);
         var old = Storage.LoadState(job.Id);
         var st = new JobState { LeftRoot = a.LeftRoot, RightRoot = a.RightRoot, Saved = DateTime.Now };
         foreach (var (rel, l) in L.Entries)
@@ -257,7 +299,10 @@ public class SyncEngine
     void LocalCopy(string src, string dst, IBackend dstFs, string dstRel, CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(dst));
-        var tmp = dst + FileFilter.TempSuffix;
+        // Safe copy writes beside the old file and swaps it in at the end. Without it, the old file is moved away first and the copy is written in place.
+        bool safe = _job.SafeCopy;
+        if (!safe && File.Exists(dst)) Remove(dstFs, dstRel);
+        var tmp = safe ? dst + FileFilter.TempSuffix : dst;
         var info = new FileInfo(src);
         var buf = ArrayPool<byte>.Shared.Rent(1 << 20);
         try
@@ -279,19 +324,25 @@ public class SyncEngine
                 output.SetLength(output.Position);
             }
             File.SetLastWriteTimeUtc(tmp, info.LastWriteTimeUtc);
-            File.SetCreationTimeUtc(tmp, info.CreationTimeUtc);
+            if (_job.CopyCreationTime) File.SetCreationTimeUtc(tmp, info.CreationTimeUtc);
 
             if (_job.VerifyHash && !HashEqual(src, tmp))
                 throw new IOException("Verification failed: the copy's checksum does not match the original");
 
-            if (File.Exists(dst)) Remove(dstFs, dstRel);
-            File.Move(tmp, dst, true);
-            var attrs = info.Attributes & (FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System);
-            if (attrs != 0) File.SetAttributes(dst, File.GetAttributes(dst) | attrs);
+            if (safe)
+            {
+                if (File.Exists(dst)) Remove(dstFs, dstRel);
+                File.Move(tmp, dst, true);
+            }
+            if (_job.CopyAttributes)
+            {
+                var attrs = info.Attributes & (FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive);
+                if (attrs != 0) File.SetAttributes(dst, File.GetAttributes(dst) | attrs);
+            }
         }
         catch
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            try { if (safe && File.Exists(tmp)) File.Delete(tmp); } catch { }
             throw;
         }
         finally { ArrayPool<byte>.Shared.Return(buf); }
@@ -310,9 +361,40 @@ public class SyncEngine
     /// <summary>Delete a file, or, with versioning on, move it into .synqra/history so it can be restored.</summary>
     void Remove(IBackend fs, string rel)
     {
-        if (_job.Versioning) fs.ArchiveFile(rel, _session);
+        if (_job.UseRecycleBin && fs.IsLocal) RecycleBin.Send(Path.Combine(fs.Root, rel));
+        else if (_job.Versioning) fs.ArchiveFile(rel, _session);
         else fs.DeleteFile(rel);
     }
+
+    /// <summary>Runs a copy, retrying while the file is locked (up to WaitForLocksMinutes) or the connection drops (up to RetrySeconds).</summary>
+    void WithRetry(Action op, CancellationToken ct)
+    {
+        var start = Stopwatch.StartNew();
+        int wait = 2;
+        while (true)
+        {
+            try { op(); return; }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                bool locked = ex is IOException io && (io.HResult & 0xFFFF) is 32 or 33; // sharing / lock violation
+                bool transient = !locked && IsTransient(ex);
+                double budget = locked ? _job.WaitForLocksMinutes * 60.0 : transient ? _job.RetrySeconds : 0;
+                if (start.Elapsed.TotalSeconds + wait > budget) throw;
+                Write($"  … {(locked ? "file is in use" : "connection problem")}, retrying in {wait}s: {ex.Message}");
+                if (ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(wait))) ct.ThrowIfCancellationRequested();
+                wait = Math.Min(wait * 2, 30);
+            }
+        }
+    }
+
+    static bool IsTransient(Exception ex) => ex switch
+    {
+        FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException => false,
+        IOException io when io.Message.StartsWith("Verification") || io.Message.StartsWith("Skipped") || io.Message.StartsWith("Not enough") => false,
+        IOException io when (io.HResult & 0xFFFF) is 112 or 39 => false, // disk full
+        IOException or HttpRequestException or TimeoutException => true,
+        _ => ex.InnerException != null && IsTransient(ex.InnerException),
+    };
 
     void MoveWithin(IBackend fs, string fromRel, string toRel)
     {
